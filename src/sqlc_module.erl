@@ -96,7 +96,7 @@ gen_request_statement_expr(ParametersList, RequestStatement) ->
     Parameters = maps:from_list(ParametersList),
     erl_syntax:list([case Node of
         Fragment when is_binary(Fragment) ->
-            erl_syntax:binary([erl_syntax:binary_field(erl_syntax:string(characters_to_list(Fragment)))]);
+            erl_syntax:binary([erl_syntax:binary_field(erl_syntax:string(characters_to_list(Fragment)), [erl_syntax:atom(utf8)])]);
         {parameter, ParameterName} ->
             #{ParameterName := #{
                 key := ParameterKey,
@@ -107,9 +107,19 @@ gen_request_statement_expr(ParametersList, RequestStatement) ->
     end || Node <- RequestStatement]).
 
 
+%% `user_id` becomes `UserId`. Only an underscore followed by a letter is
+%% dropped, so that distinct names give distinct variables: `a_b` becomes `AB`
+%% while `a__b` becomes `A_B`.
 -spec pascal_case(string()) -> string().
-pascal_case(String) ->
-    lists:flatten(lists:join("", [string:titlecase(Word) || Word <- string:split(String, "_", all)])).
+pascal_case([C | Rest]) when C >= $a, C =< $z ->
+    [C - $a + $A | pascal_case_rest(Rest)].
+
+pascal_case_rest([$_, C | Rest]) when C >= $a, C =< $z ->
+    [C - $a + $A | pascal_case_rest(Rest)];
+pascal_case_rest([C | Rest]) ->
+    [C | pascal_case_rest(Rest)];
+pascal_case_rest([]) ->
+    [].
 
 
 -spec add_exported_function(Name, Clauses, Codegen) -> Codegen when
@@ -175,8 +185,11 @@ generated_module_test() ->
         "mutation rename(:id uuid, :new_name text) as\n"
         "    update example.user set name = :new_name where user_id = :id;\n"
         "\n"
-        "query current_time() as\n"
-        "    select now();\n"
+        "query greeting() as\n"
+        "    select 'héllo wörld €';\n"
+        "\n"
+        "query similar_names(:a_b int, :a__b int, :x int, :x_ int) as\n"
+        "    select :a_b, :a__b, :x, :x_;\n"
     ),
     {ok, _} = merl:compile_and_load(to_ast(Codegen)),
     UserId = {parameter, #{key => {M, by_id, user_id}, value => 42, type => ~"uuid"}},
@@ -195,7 +208,11 @@ generated_module_test() ->
             {parameter, #{key => {M, rename, id}, value => 1, type => ~"uuid"}}
         ]
     }, M:rename(#{id => 1, new_name => ~"Alice"})),
-    ?assertEqual(#{name => {M, current_time}, type => query, statement => [~"select now()"]}, M:current_time(#{})),
+    ?assertEqual(#{name => {M, greeting}, type => query, statement => [~"select 'héllo wörld €'"]}, M:greeting(#{})),
+    ?assertMatch(
+        #{statement := [_, {parameter, #{value := 1}}, _, {parameter, #{value := 2}}, _, {parameter, #{value := 3}}, _, {parameter, #{value := 4}}]},
+        M:similar_names(#{a_b => 1, a__b => 2, x => 3, x_ => 4})
+    ),
     ?assertError(function_clause, M:by_id(#{})).
 
 empty_module_test() ->
@@ -203,7 +220,7 @@ empty_module_test() ->
 
 to_erl_test() ->
     M = sqlc_module_tests_to_erl,
-    {ok, Codegen} = sqlc:string(M, "query by_id(:user_id uuid) as\n    select * from example.user\n    where user_id = :user_id;"),
+    {ok, Codegen} = sqlc:string(M, "query by_id(:user_id uuid) as\n    select * from example.user\n    where user_id = :user_id and name <> '€';"),
     Text = [_ | _] = unicode:characters_to_list(to_erl(Codegen)),
     ?assertMatch("-module(sqlc_module_tests_to_erl).\n\n-moduledoc(false).\n" ++ _, Text),
     {ok, _} = merl:compile_and_load(merl:quote(Text)),
@@ -212,7 +229,8 @@ to_erl_test() ->
         type => query,
         statement => [
             ~"select * from example.user\nwhere user_id = ",
-            {parameter, #{key => {M, by_id, user_id}, value => 1, type => ~"uuid"}}
+            {parameter, #{key => {M, by_id, user_id}, value => 1, type => ~"uuid"}},
+            ~" and name <> '€'"
         ]
     }, M:by_id(#{user_id => 1})).
 

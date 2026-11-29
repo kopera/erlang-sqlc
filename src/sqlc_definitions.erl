@@ -114,7 +114,8 @@ syntax_error_test_() ->
         {"missing request name", "query (:id uuid) as\n    select :id;", {1, 7}},
         {"missing parameter type", "query x(:id) as\n    select :id;", {1, 12}},
         {"missing comma between parameters", "query x(:a int :b int) as\n    select :a, :b;", {1, 16}},
-        {"missing `as`", "query x()\n    select 1;", {2, 12}}
+        {"missing `as`", "query x()\n    select 1;", {2, 12}},
+        {"qualified name ending with `.`", "query x(:a example.) as\n    select :a;", {1, 20}}
     ]].
 
 -endif.

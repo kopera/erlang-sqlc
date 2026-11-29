@@ -23,16 +23,32 @@
 -define(is_identifier_start(C), (is_integer(C) andalso (C >= $a andalso C =< $z))).
 -define(is_identifier_cont(C), (?is_identifier_start(C) orelse (C =:= $_) orelse (is_integer(C) andalso (C >= $0 andalso C =< $9)))).
 
+%% Characters that can be part of an SQL identifier, in any dialect.
+-define(is_sql_identifier_char(C), (is_integer(C) andalso (
+           (C >= $a andalso C =< $z)
+    orelse (C >= $A andalso C =< $Z)
+    orelse (C >= $0 andalso C =< $9)
+    orelse C =:= $_
+    orelse C =:= $$
+    orelse C >= 16#80
+))).
+%% Whether the (reversed) statement fragment ends with an identifier character.
+-define(ends_with_identifier(Acc), (Acc =/= [] andalso ?is_sql_identifier_char(hd(Acc)))).
+%% Dollar quote tags follow the rules of identifiers, without `$`.
+-define(is_tag_start(C), (is_integer(C) andalso ((C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse C =:= $_))).
+-define(is_tag_cont(C), (?is_tag_start(C) orelse (is_integer(C) andalso C >= $0 andalso C =< $9))).
+
 
 -spec string(string()) -> {ok, [token()]} | {error, error()}.
 -type token() :: {token_category(), location(), string()}.
 -type token_category() ::
-    '(' | ')' | '[' | ']' | '?' | ':' | ';' | '.' | query | mutation | as | identifier | parameter | fragment.
+    '(' | ')' | '[' | ']' | ',' | ';' | '.' | query | mutation | as | identifier | parameter | fragment.
 -type location() :: {Line :: pos_integer(), Column :: pos_integer()}.
 -type error() :: {location(), sqlc_scanner, error_info()}.
 -type error_info() ::
       {invalid_character, char()}
     | {incomplete_statement, Start :: location()}
+    | {incomplete_comment, Start :: location()}
     | invalid_indentation.
 string(Input) ->
     case scan(Input, #state{}) of
@@ -48,6 +64,8 @@ format_error({invalid_character, Character}) ->
     lists:flatten(io_lib:format("illegal character ~ts", [[Character]]));
 format_error({incomplete_statement, {Line, Column}}) ->
     lists:flatten(io_lib:format("incomplete SQL statement started at line: ~B column: ~B, did you forget a `;`?", [Line, Column]));
+format_error({incomplete_comment, {Line, Column}}) ->
+    lists:flatten(io_lib:format("incomplete comment started at line: ~B column: ~B, did you forget a `*/`?", [Line, Column]));
 format_error(invalid_indentation) ->
     "bad indentation in SQL statement".
 
@@ -63,14 +81,14 @@ scan([$[ | Rest], State) ->
     scan(Rest, token_end('[', "[", column_inc(token_start(State))));
 scan([$] | Rest], State) ->
     scan(Rest, token_end(']', "]", column_inc(token_start(State))));
-scan([$? | Rest], State) ->
-    scan(Rest, token_end('?', "?", column_inc(token_start(State))));
 scan([$, | Rest], State) ->
     scan(Rest, token_end(',', ",", column_inc(token_start(State))));
 scan([$: | Rest], State) ->
     scan_parameter(Rest, [], column_inc(token_start(State)), fun scan/2);
 scan([$-, $- | Rest], State) ->
     skip_line_comment(Rest, columns_inc(2, token_start(State)));
+scan([$/, $* | Rest], State) ->
+    skip_block_comment(Rest, columns_inc(2, token_start(State)));
 scan([C | Rest], State) when ?is_identifier_start(C) ->
     scan_identifier(Rest, [C], column_inc(token_start(State)));
 scan([C | _Rest], State) ->
@@ -104,7 +122,7 @@ scan_identifier([C | Rest], Acc, State) when ?is_identifier_cont(C) ->
     scan_identifier(Rest, [C | Acc], column_inc(State));
 scan_identifier([$. | Rest], Acc, State) ->
     Symbol = lists:reverse(Acc),
-    scan_identifier(Rest, [], token_end('.', ".", column_inc(token_end(identifier, Symbol, State))));
+    scan(Rest, token_end('.', ".", column_inc(token_start(token_end(identifier, Symbol, State)))));
 scan_identifier(Rest, Acc, State) ->
     case lists:reverse(Acc) of
         "query" = Symbol -> scan(Rest, token_end(query, Symbol, State));
@@ -150,9 +168,23 @@ scan_statement_line(_Indent, [$; | Rest], Acc, State) ->
     Symbol = lists:reverse(Acc),
     scan(Rest, token_end(';', ";", token_start(token_end(fragment, Symbol, column_inc(State)))));
 scan_statement_line(Indent, [$' | Rest], Acc, State) ->
-    scan_statement_quoted(Indent, $', Rest, [$' | Acc], column_inc(State));
+    scan_statement_quoted(Indent, $', false, Rest, [$' | Acc], column_inc(State));
 scan_statement_line(Indent, [$" | Rest], Acc, State) ->
-    scan_statement_quoted(Indent, $", Rest, [$" | Acc], column_inc(State));
+    scan_statement_quoted(Indent, $", false, Rest, [$" | Acc], column_inc(State));
+scan_statement_line(Indent, [$` | Rest], Acc, State) ->
+    scan_statement_quoted(Indent, $`, false, Rest, [$` | Acc], column_inc(State));
+scan_statement_line(Indent, [E, $' | Rest], Acc, State) when (E =:= $E orelse E =:= $e), not ?ends_with_identifier(Acc) -> % Escape string
+    scan_statement_quoted(Indent, $', true, Rest, [$', E | Acc], columns_inc(2, State));
+scan_statement_line(Indent, [$/, $* | Rest], Acc, State) ->
+    scan_statement_block_comment(Indent, Rest, [$*, $/ | Acc], columns_inc(2, State));
+scan_statement_line(Indent, [$$ | Rest] = Input, Acc, State) when not ?ends_with_identifier(Acc) ->
+    case dollar_quote_delimiter(Rest, []) of
+        {ok, Delimiter} ->
+            Length = length(Delimiter),
+            scan_statement_dollar_quoted(Indent, Delimiter, lists:nthtail(Length, Input), lists:reverse(Delimiter, Acc), columns_inc(Length, State));
+        error ->
+            scan_statement_line(Indent, Rest, [$$ | Acc], column_inc(State))
+    end;
 scan_statement_line(Indent, [$:, $: | Rest], Acc, State) -> % Type cast
     scan_statement_line(Indent, Rest, [$:, $: | Acc], columns_inc(2, State));
 scan_statement_line(Indent, [$:, C | Rest], Acc, State) when ?is_identifier_start(C) ->
@@ -176,21 +208,61 @@ scan_statement_line_comment(Indent, [], Acc, State) ->
     scan_statement_line(Indent, [], Acc, column_inc(State)).
 
 
-scan_statement_quoted(Indent, Q, [$\r, $\n | Rest], Acc, State) ->
-    scan_statement_line_start(Indent, Rest, [$\n, $\r | Acc], line_inc(State), fun (_Indent, Rest1, Acc1, State1) ->
-        scan_statement_quoted(Indent, Q, Rest1, Acc1, State1)
-    end);
-scan_statement_quoted(Indent, Q, [$\n | Rest], Acc, State) ->
+%% Quoted text: a string, a quoted identifier or, when `Escapes` is true, an
+%% escape string in which a backslash escapes the next character.
+scan_statement_quoted(Indent, Q, Escapes, [$\n | Rest], Acc, State) ->
     scan_statement_line_start(Indent, Rest, [$\n | Acc], line_inc(State), fun (_Indent, Rest1, Acc1, State1) ->
-        scan_statement_quoted(Indent, Q, Rest1, Acc1, State1)
+        scan_statement_quoted(Indent, Q, Escapes, Rest1, Acc1, State1)
     end);
-scan_statement_quoted(Indent, Q, [Q, Q | Rest], Acc, State) ->
-    scan_statement_quoted(Indent, Q, Rest, [Q, Q | Acc], columns_inc(2, State));
-scan_statement_quoted(Indent, Q, [Q | Rest], Acc, State) ->
+scan_statement_quoted(Indent, Q, true, [$\\, C | Rest], Acc, State) when C =/= $\n ->
+    scan_statement_quoted(Indent, Q, true, Rest, [C, $\\ | Acc], columns_inc(2, State));
+scan_statement_quoted(Indent, Q, Escapes, [Q, Q | Rest], Acc, State) ->
+    scan_statement_quoted(Indent, Q, Escapes, Rest, [Q, Q | Acc], columns_inc(2, State));
+scan_statement_quoted(Indent, Q, _Escapes, [Q | Rest], Acc, State) ->
     scan_statement_line(Indent, Rest, [Q | Acc], column_inc(State));
-scan_statement_quoted(Indent, Q, [C | Rest], Acc, State) ->
-    scan_statement_quoted(Indent, Q, Rest, [C | Acc], column_inc(State));
-scan_statement_quoted(Indent, _, [], Acc, State) ->
+scan_statement_quoted(Indent, Q, Escapes, [C | Rest], Acc, State) ->
+    scan_statement_quoted(Indent, Q, Escapes, Rest, [C | Acc], column_inc(State));
+scan_statement_quoted(Indent, _Q, _Escapes, [], Acc, State) ->
+    scan_statement_line(Indent, [], Acc, State).
+
+
+scan_statement_block_comment(Indent, [$*, $/ | Rest], Acc, State) ->
+    scan_statement_line(Indent, Rest, [$/, $* | Acc], columns_inc(2, State));
+scan_statement_block_comment(Indent, [$\n | Rest], Acc, State) ->
+    scan_statement_line_start(Indent, Rest, [$\n | Acc], line_inc(State), fun (_Indent, Rest1, Acc1, State1) ->
+        scan_statement_block_comment(Indent, Rest1, Acc1, State1)
+    end);
+scan_statement_block_comment(Indent, [C | Rest], Acc, State) ->
+    scan_statement_block_comment(Indent, Rest, [C | Acc], column_inc(State));
+scan_statement_block_comment(Indent, [], Acc, State) ->
+    scan_statement_line(Indent, [], Acc, State).
+
+
+%% The delimiter, `$$` or `$tag$`, of a dollar-quoted string, given the input
+%% following its first `$`.
+dollar_quote_delimiter([$$ | _], Tag) ->
+    {ok, [$$ | lists:reverse(Tag, [$$])]};
+dollar_quote_delimiter([C | Rest], []) when ?is_tag_start(C) ->
+    dollar_quote_delimiter(Rest, [C]);
+dollar_quote_delimiter([C | Rest], [_ | _] = Tag) when ?is_tag_cont(C) ->
+    dollar_quote_delimiter(Rest, [C | Tag]);
+dollar_quote_delimiter(_, _) ->
+    error.
+
+
+scan_statement_dollar_quoted(Indent, Delimiter, [$\n | Rest], Acc, State) ->
+    scan_statement_line_start(Indent, Rest, [$\n | Acc], line_inc(State), fun (_Indent, Rest1, Acc1, State1) ->
+        scan_statement_dollar_quoted(Indent, Delimiter, Rest1, Acc1, State1)
+    end);
+scan_statement_dollar_quoted(Indent, Delimiter, [C | Rest] = Input, Acc, State) ->
+    case C =:= $$ andalso lists:prefix(Delimiter, Input) of
+        true ->
+            Length = length(Delimiter),
+            scan_statement_line(Indent, lists:nthtail(Length, Input), lists:reverse(Delimiter, Acc), columns_inc(Length, State));
+        false ->
+            scan_statement_dollar_quoted(Indent, Delimiter, Rest, [C | Acc], column_inc(State))
+    end;
+scan_statement_dollar_quoted(Indent, _Delimiter, [], Acc, State) ->
     scan_statement_line(Indent, [], Acc, State).
 
 
@@ -208,6 +280,16 @@ skip_line_comment([_ | Rest], State) ->
     skip_line_comment(Rest, column_inc(State));
 skip_line_comment([] = Rest, State) ->
     scan(Rest, State).
+
+
+skip_block_comment([$*, $/ | Rest], State) ->
+    scan(Rest, columns_inc(2, State));
+skip_block_comment([$\n | Rest], State) ->
+    skip_block_comment(Rest, line_inc(State));
+skip_block_comment([_ | Rest], State) ->
+    skip_block_comment(Rest, column_inc(State));
+skip_block_comment([], #state{token_start = Start} = State) ->
+    {error, make_error({incomplete_comment, Start}, State)}.
 
 
 make_error(Error, _State = #state{line = Line, column = Column, tokens = _Tokens}) ->
@@ -248,16 +330,18 @@ locations_test() ->
         {identifier, {1, 7}, "by_id"},
         {'(', {1, 12}, "("},
         {parameter, {1, 13}, "id"},
-        {identifier, {1, 17}, "uuid"},
-        {')', {1, 21}, ")"},
-        {as, {1, 23}, "as"},
+        {identifier, {1, 17}, "example"},
+        {'.', {1, 24}, "."},
+        {identifier, {1, 25}, "uuid"},
+        {')', {1, 29}, ")"},
+        {as, {1, 31}, "as"},
         {fragment, {2, 5}, "select "},
         {parameter, {2, 12}, "id"},
         {';', {2, 16}, ";"},
         {mutation, {4, 1}, "mutation"}
         | _
     ]}, string(
-        "query by_id(:id uuid) as\n"
+        "query by_id(:id example.uuid) as\n"
         "    select :id;\n"
         "\n"
         "mutation reset() as\n"
@@ -280,6 +364,8 @@ comments_test() ->
         "query a() as\n"
         "    select 1;\n"
         "  -- comment between definitions\n"
+        "/* block comment\n"
+        "   between definitions */\n"
         "query b() as\n"
         "    select 2;\n"
         "-- trailing comment without a newline"
@@ -316,7 +402,23 @@ statement_test_() ->
         {"quoted text", "\n    select ':a', \"b:c\", 'it''s :d', ';';",
             [{fragment, "select ':a', \"b:c\", 'it''s :d', ';'"}]},
         {"multi-line quoted text", "\n    select 'a\n    :b';",
-            [{fragment, "select 'a\n:b'"}]}
+            [{fragment, "select 'a\n:b'"}]},
+        {"block comment", "\n    select 1 /* it's :x; */ + :a;",
+            [{fragment, "select 1 /* it's :x; */ + "}, {parameter, "a"}]},
+        {"multi-line block comment", "\n    /* it's\n    :x; */ select 1;",
+            [{fragment, "/* it's\n:x; */ select 1"}]},
+        {"escape string", "\n    select E'it\\'s :x', e'\\\\', :a;",
+            [{fragment, "select E'it\\'s :x', e'\\\\', "}, {parameter, "a"}]},
+        {"not an escape string", "\n    select name like'C:\\' and :a;",
+            [{fragment, "select name like'C:\\' and "}, {parameter, "a"}]},
+        {"dollar quotes", "\n    select $$it's :x; ok$$, $tag$ $$ :y $tag$, :a;",
+            [{fragment, "select $$it's :x; ok$$, $tag$ $$ :y $tag$, "}, {parameter, "a"}]},
+        {"multi-line dollar quotes", "\n    select $$a\n    :b;$$;",
+            [{fragment, "select $$a\n:b;$$"}]},
+        {"not dollar quotes", "\n    select v$a$b, $1, :a;",
+            [{fragment, "select v$a$b, $1, "}, {parameter, "a"}]},
+        {"backticks", "\n    select `a:b;` from t where `c` = :a;",
+            [{fragment, "select `a:b;` from t where `c` = "}, {parameter, "a"}]}
     ]].
 
 error_test_() ->
@@ -328,7 +430,10 @@ error_test_() ->
         {"bad indentation after a comment", "query x() as\n    -- comment\n  select 1;", {3, 1}, invalid_indentation},
         {"identifier starting with a digit", "query 8test() as\n  select 1;", {1, 7}, {invalid_character, $8}},
         {"uppercase identifier", "query X() as\n  select 1;", {1, 7}, {invalid_character, $X}},
-        {"parameter starting with a digit", "query x(:1 int) as\n  select 1;", {1, 10}, {invalid_character, $1}}
+        {"parameter starting with a digit", "query x(:1 int) as\n  select 1;", {1, 10}, {invalid_character, $1}},
+        {"qualified name part starting with a digit", "query x(:a example.1) as\n  select 1;", {1, 20}, {invalid_character, $1}},
+        {"question mark", "query x(?) as\n  select 1;", {1, 9}, {invalid_character, $?}},
+        {"unterminated block comment", "/* never closed\nquery x() as\n  select 1;", {3, 12}, {incomplete_comment, {1, 1}}}
     ]].
 
 format_error_test() ->
@@ -336,6 +441,10 @@ format_error_test() ->
     ?assertEqual(
         "incomplete SQL statement started at line: 2 column: 5, did you forget a `;`?",
         format_error({incomplete_statement, {2, 5}})
+    ),
+    ?assertEqual(
+        "incomplete comment started at line: 1 column: 1, did you forget a `*/`?",
+        format_error({incomplete_comment, {1, 1}})
     ),
     ?assertEqual("bad indentation in SQL statement", format_error(invalid_indentation)).
 

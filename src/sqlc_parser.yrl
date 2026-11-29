@@ -70,6 +70,8 @@ identifier_chain -> identifier '.' identifier_chain : <<(as_binary_string('$1'))
 
 Erlang code.
 
+-moduledoc false.
+
 -spec as_atom({Type, Location, Value}) -> atom() when
     Type :: atom(),
     Location :: {pos_integer(), pos_integer()},

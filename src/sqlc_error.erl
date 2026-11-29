@@ -18,8 +18,8 @@
 -type type() ::
       {duplicate_request, RequestName :: atom()}
     | {duplicate_parameter, RequestName :: atom(), ParameterName :: atom()}
-    | {missing_parameters, [ParameterName :: atom()]}
-    | {unused_parameters, [ParameterName :: atom()]}
+    | {missing_parameters, RequestName :: atom(), [ParameterName :: atom()]}
+    | {unused_parameters, RequestName :: atom(), [ParameterName :: atom()]}
     | {io, term()}.
 
 
