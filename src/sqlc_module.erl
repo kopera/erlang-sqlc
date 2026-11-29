@@ -139,12 +139,15 @@ to_ast(Codegen) ->
     erl_syntax:form_list(to_forms(Codegen)).
 
 
--spec to_erl(t()) -> unicode:chardata().
+-spec to_erl(t()) -> unicode:unicode_binary().
 to_erl(Codegen) ->
-    erl_prettypr:format(to_ast(Codegen), [
+    Text = erl_prettypr:format(to_ast(Codegen), [
         {paper, 120},
         {ribbon, 80}
-    ]).
+    ]),
+    case unicode:characters_to_binary([Text, $\n]) of
+        Binary when is_binary(Binary) -> Binary
+    end.
 
 
 -spec to_forms(t()) -> [erl_syntax:syntaxTree()].
@@ -223,6 +226,7 @@ to_erl_test() ->
     {ok, Codegen} = sqlc:string(M, "query by_id(:user_id uuid) as\n    select * from example.user\n    where user_id = :user_id and name <> '€';"),
     Text = [_ | _] = unicode:characters_to_list(to_erl(Codegen)),
     ?assertMatch("-module(sqlc_module_tests_to_erl).\n\n-moduledoc(false).\n" ++ _, Text),
+    ?assertEqual($\n, lists:last(Text)),
     {ok, _} = merl:compile_and_load(merl:quote(Text)),
     ?assertEqual(#{
         name => {M, by_id},

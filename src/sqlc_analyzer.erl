@@ -6,7 +6,7 @@
 ]).
 
 
--spec verify(sqlc_definitions:t()) -> ok | {error, sqlc_error:t()}.
+-spec verify(sqlc_definitions:t()) -> ok | {error, sqlc:error()}.
 verify(Definitions) ->
     maybe
         ok ?= check_duplicate_requests(Definitions, ordsets:new()),

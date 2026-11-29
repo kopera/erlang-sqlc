@@ -19,7 +19,7 @@
 -type parameter_type() :: unicode:unicode_binary().
 
 
--spec from_string(unicode:chardata()) -> {ok, t()} | {error, sqlc_error:t()}.
+-spec from_string(unicode:chardata()) -> {ok, t()} | {error, sqlc:error()}.
 from_string(Input) ->
     case unicode:characters_to_list(Input) of
         String when is_list(String) ->

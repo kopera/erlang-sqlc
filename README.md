@@ -32,7 +32,7 @@ SQL compiler for Erlang
                                [{tree,map_field_assoc,...},
                                 {tree,...},
                                 {...}]}}]}}]}]}}
-2> io:format("~s~n", [sqlc_module:to_erl(Module)]).
+2> io:format("~ts", [sqlc:to_erl(Module)]).
 -module(example).
 
 -moduledoc(false).
