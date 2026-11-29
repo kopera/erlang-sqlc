@@ -62,6 +62,17 @@ takes a map with a key for each parameter, and returns a `t:request/0`:
        {parameter,#{type => <<"int8">>,value => 42,
                     key => {example,user_by_id,id}}}]}
 ```
+
+The functions have specs, for eqWAlizer and Dialyzer to check their calls:
+
+```erlang
+-spec user_by_id(#{id := term()}) -> request().
+```
+
+The map has exactly a key for each parameter. The values are `term()`, as
+the types of parameters are not interpreted. `request()` is exported by the
+generated module, which does not depend on `sqlc`: it is `t:request/0`, with
+the name of the generated module instead of `t:module/0`.
 """.
 
 -export([

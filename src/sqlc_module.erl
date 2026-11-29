@@ -39,8 +39,18 @@ new(ModuleName, Requests) ->
         erl_syntax:attribute(erl_syntax:atom(moduledoc), [erl_syntax:atom(false)]),
         erl_syntax:attribute(erl_syntax:atom(export), [erl_syntax:list([
             erl_syntax:arity_qualifier(erl_syntax:atom(Name), erl_syntax:integer(1)) || {_, Name, _} <- Requests
-        ])])
-        | [request_function(ModuleName, Request) || Request <- Requests]
+        ])]),
+        ?Q("-export_type([request/0])."),
+        ?Q("-type request() :: #{"
+           "    name := {'@ModuleName@', atom()},"
+           "    type := query | mutation,"
+           "    statement := [unicode:unicode_binary() | {parameter, #{"
+           "        key := {'@ModuleName@', atom(), atom()},"
+           "        value := term(),"
+           "        type := unicode:unicode_binary()"
+           "    }}]"
+           "}.")
+        | [Form || Request <- Requests, Form <- [request_spec(Request), request_function(ModuleName, Request)]]
     ]).
 
 
@@ -53,6 +63,14 @@ to_erl(Module) ->
     case unicode:characters_to_binary([Text, $\n]) of
         Binary when is_binary(Binary) -> Binary
     end.
+
+
+request_spec({_, RequestName, #{parameters := RequestParameters}}) ->
+    Term = erl_syntax:type_application(erl_syntax:atom(term), []),
+    ParametersType = erl_syntax:revert(erl_syntax:map_type([
+        erl_syntax:map_type_exact(erl_syntax:atom(Name), Term) || {Name, _Type} <- RequestParameters
+    ])),
+    ?Q("-spec '@RequestName@'('@_ParametersType@') -> request().").
 
 
 request_function(ModuleName, {RequestType, RequestName, #{parameters := RequestParameters, statement := RequestStatement}}) ->
@@ -162,5 +180,21 @@ to_erl_test() ->
             ~" and name <> '€'"
         ]
     }, M:by_id(#{user_id => 1})).
+
+spec_test() ->
+    M = 'sqlc_module_tests-spec',
+    {ok, Codegen} = sqlc:string(M,
+        "query by_id(:user_id uuid) as\n    select :user_id;\n\n"
+        "query when(:end int, :x int) as\n    select :end, :x;\n\n"
+        "query greeting() as\n    select 1;"
+    ),
+    Text = [_ | _] = unicode:characters_to_list(to_erl(Codegen)),
+    ?assertNotEqual(nomatch, string:find(Text, "\n-export_type([request/0]).\n")),
+    ?assertNotEqual(nomatch, string:find(Text, "{'sqlc_module_tests-spec', atom()}")),
+    ?assertNotEqual(nomatch, string:find(Text, "{'sqlc_module_tests-spec', atom(), atom()}")),
+    ?assertNotEqual(nomatch, string:find(Text, "\n-spec by_id(#{user_id := term()}) -> request().\n")),
+    ?assertNotEqual(nomatch, string:find(Text, "\n-spec 'when'(#{'end' := term(), x := term()}) -> request().\n")),
+    ?assertNotEqual(nomatch, string:find(Text, "\n-spec greeting(#{}) -> request().\n")),
+    {ok, _} = merl:compile_and_load(merl:quote(Text)).
 
 -endif.
