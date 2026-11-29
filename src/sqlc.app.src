@@ -1,6 +1,6 @@
 {application, sqlc, [
     {description, "SQL compiler for Erlang"},
-    {vsn, "0.2.2"},
+    {vsn, git},
     {applications, [
         kernel,
         stdlib,
