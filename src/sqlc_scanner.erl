@@ -71,8 +71,10 @@ format_error(invalid_indentation) ->
 
 
 -spec scan(string(), #state{}) -> {ok, #state{}} | {error, error()}.
-scan([C | _] = Input, State) when ?is_whitespace(C) ->
-    skip_whitespace(Input, State, fun scan/2);
+scan([$\n | Rest], State) ->
+    scan(Rest, line_inc(State));
+scan([C | Rest], State) when ?is_whitespace(C) ->
+    scan(Rest, column_inc(State));
 scan([$( | Rest], State) ->
     scan(Rest, token_end('(', "(", column_inc(token_start(State))));
 scan([$) | Rest], State) ->
@@ -131,11 +133,8 @@ scan_identifier(Rest, Acc, State) ->
         Symbol -> scan(Rest, token_end(identifier, Symbol, State))
     end.
 
-scan_statement([C | Rest], State) when C =:= $\s; C =:= $\t ->
+scan_statement([C | Rest], State) when C =:= $\s; C =:= $\t; C =:= $\r ->
     scan_statement(Rest, column_inc(State));
-scan_statement([$\r, $\n | Rest], State) ->
-    {Indent, _} = string:take(Rest, [$\t, $\s]),
-    scan_statement_line_start(Indent, Rest, [], token_start(string:length(Indent), line_inc(State)), fun scan_statement_line/4);
 scan_statement([$\n | Rest], State) ->
     {Indent, _} = string:take(Rest, [$\t, $\s]),
     scan_statement_line_start(Indent, Rest, [], token_start(string:length(Indent), line_inc(State)), fun scan_statement_line/4);
@@ -158,8 +157,6 @@ scan_statement_line_start(Indent, Input, Acc, State, Cont) ->
     end.
 
 
-scan_statement_line(Indent, [$\r, $\n | Rest], Acc, State) ->
-    scan_statement_line_start(Indent, Rest, [$\n, $\r | Acc], line_inc(State), fun scan_statement_line/4);
 scan_statement_line(Indent, [$\n | Rest], Acc, State) ->
     scan_statement_line_start(Indent, Rest, [$\n | Acc], line_inc(State), fun scan_statement_line/4);
 scan_statement_line(Indent, [$-, $- | Rest], Acc, State) ->
@@ -198,8 +195,6 @@ scan_statement_line(_Indent, [], _Acc, #state{token_start = Start} = State) ->
     {error, make_error({incomplete_statement, Start}, State)}.
 
 
-scan_statement_line_comment(Indent, [$\r, $\n | Rest], Acc, State) ->
-    scan_statement_line_start(Indent, Rest, [$\n, $\r | Acc], line_inc(State), fun scan_statement_line/4);
 scan_statement_line_comment(Indent, [$\n | Rest], Acc, State) ->
     scan_statement_line_start(Indent, Rest, [$\n | Acc], line_inc(State), fun scan_statement_line/4);
 scan_statement_line_comment(Indent, [C | Rest], Acc, State) ->
@@ -266,14 +261,6 @@ scan_statement_dollar_quoted(Indent, _Delimiter, [], Acc, State) ->
     scan_statement_line(Indent, [], Acc, State).
 
 
-skip_whitespace([$\n | Rest], State, Cont) ->
-    skip_whitespace(Rest, line_inc(State), Cont);
-skip_whitespace([C | Rest], State, Cont) when ?is_whitespace(C) ->
-    skip_whitespace(Rest, column_inc(State), Cont);
-skip_whitespace(Rest, State, Cont) ->
-    Cont(Rest, State).
-
-
 skip_line_comment([$\n | Rest], State) ->
     scan(Rest, line_inc(State));
 skip_line_comment([_ | Rest], State) ->
@@ -292,7 +279,7 @@ skip_block_comment([], #state{token_start = Start} = State) ->
     {error, make_error({incomplete_comment, Start}, State)}.
 
 
-make_error(Error, _State = #state{line = Line, column = Column, tokens = _Tokens}) ->
+make_error(Error, #state{line = Line, column = Column}) ->
     {{Line, Column}, ?MODULE, Error}.
 
 

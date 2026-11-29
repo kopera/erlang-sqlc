@@ -1,10 +1,11 @@
 Nonterminals
     definitions
-    definition
     request
+    request_kind
     request_params
     request_param
     request_statement
+    statement_part
     identifier_chain
     type.
 
@@ -27,23 +28,19 @@ Rootsymbol definitions.
 
 % Definitions ------------------------------------------------------------------
 
-definitions -> definition definitions   : ['$1' | '$2'].
+definitions -> request definitions      : ['$1' | '$2'].
 definitions -> '$empty'                 : [].
-
-definition -> request                   : '$1'.
 
 % Request ----------------------------------------------------------------------
 
-request -> query identifier '(' request_params ')' as request_statement ';' :
-    {query, as_atom('$2'), #{
+request -> request_kind identifier '(' request_params ')' as request_statement ';' :
+    {'$1', as_atom('$2'), #{
         parameters => '$4',
         statement => '$7'
     }}.
-request -> mutation identifier '(' request_params ')' as request_statement ';' :
-    {mutation, as_atom('$2'), #{
-        parameters => '$4',
-        statement => '$7'
-    }}.
+
+request_kind -> query                               : query.
+request_kind -> mutation                            : mutation.
 
 % Request Parameters -----------------------------------------------------------
 
@@ -55,10 +52,11 @@ request_param -> parameter type                     : {as_atom('$1'), '$2'}.
 
 % Request Statement ------------------------------------------------------------
 
-request_statement -> fragment request_statement     : [as_binary_string('$1') | '$2'].
-request_statement -> parameter request_statement    : [{parameter, as_atom('$1')} | '$2'].
-request_statement -> fragment                       : [as_binary_string('$1')].
-request_statement -> parameter                      : [{parameter, as_atom('$1')}].
+request_statement -> statement_part request_statement : ['$1' | '$2'].
+request_statement -> statement_part                 : ['$1'].
+
+statement_part -> fragment                          : as_binary_string('$1').
+statement_part -> parameter                         : {parameter, as_atom('$1')}.
 
 % Common -----------------------------------------------------------------------
 
@@ -72,23 +70,12 @@ Erlang code.
 
 -moduledoc false.
 
--spec as_atom({Type, Location, Value}) -> atom() when
-    Type :: atom(),
-    Location :: {pos_integer(), pos_integer()},
-    Value :: string().
-as_atom(Token) ->
-    list_to_atom(value_of(Token)).
+-type token() :: {atom(), {pos_integer(), pos_integer()}, string()}.
 
--spec as_binary_string({Type, Location, Value}) -> binary() when
-    Type :: atom(),
-    Location :: {pos_integer(), pos_integer()},
-    Value :: string().
-as_binary_string(Token) ->
-    unicode:characters_to_binary(value_of(Token)).
+-spec as_atom(token()) -> atom().
+as_atom({_Category, _Location, Value}) ->
+    list_to_atom(Value).
 
--spec value_of({Type, Location, Value}) -> Value when
-    Type :: atom(),
-    Location :: {pos_integer(), pos_integer()},
-    Value :: string().
-value_of({_Type, _Location, Value}) ->
-    Value.
+-spec as_binary_string(token()) -> binary().
+as_binary_string({_Category, _Location, Value}) ->
+    unicode:characters_to_binary(Value).

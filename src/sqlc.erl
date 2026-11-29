@@ -1,5 +1,4 @@
 -module(sqlc).
--feature(maybe_expr, enable).
 -moduledoc """
 Generate Erlang modules from SQL definitions.
 
@@ -147,24 +146,18 @@ file(Path) ->
     case file:read_file(Path) of
         {ok, Input} ->
             string(ModuleName, Input);
-        {error, Error} ->
-            {error, sqlc_error:new({io, Error}, file:format_error(Error))}
+        {error, Reason} ->
+            {error, #{type => {io, Reason}, message => file:format_error(Reason)}}
     end.
 
 
 -doc "Compile the definitions in `Input` into a module named `ModuleName`.".
 -spec string(module(), unicode:chardata()) -> {ok, generated_module()} | {error, error()}.
 string(ModuleName, Input) when is_atom(ModuleName) ->
-    case sqlc_definitions:from_string(Input) of
-        {ok, Requests} ->
-            case sqlc_analyzer:verify(Requests) of
-                ok ->
-                    {ok, sqlc_module:add_requests(Requests, sqlc_module:new(ModuleName))};
-                {error, _} = Error ->
-                    Error
-            end;
-        {error, _} = Error ->
-            Error
+    maybe
+        {ok, Requests} ?= sqlc_definitions:from_string(Input),
+        ok ?= sqlc_analyzer:verify(Requests),
+        {ok, sqlc_module:new(ModuleName, Requests)}
     end.
 
 

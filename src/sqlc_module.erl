@@ -19,12 +19,7 @@
 -moduledoc false.
 
 -export([
-    new/1,
-    add_requests/2,
-    add_request/2
-]).
--export([
-    to_ast/1,
+    new/2,
     to_erl/1
 ]).
 -export_type([
@@ -33,78 +28,50 @@
 
 -include_lib("syntax_tools/include/merl.hrl").
 
--record(codegen, {
-    module :: atom(),
-    exports = [] :: [{atom(), integer()}],
-    functions = [] :: [{atom(), nonempty_list(erl_syntax:syntaxTree())}]
-}).
--type t() :: #codegen{}.
+-type t() :: erl_syntax:syntaxTree().
 
 
--spec new(atom()) -> #codegen{}.
-new(ModuleName) when is_atom(ModuleName) ->
-    #codegen{
-        module = ModuleName
-    }.
+%% The syntax tree of a module with an exported function for each request.
+-spec new(module(), [sqlc_definitions:request()]) -> t().
+new(ModuleName, Requests) ->
+    erl_syntax:form_list([
+        erl_syntax:attribute(erl_syntax:atom(module), [erl_syntax:atom(ModuleName)]),
+        erl_syntax:attribute(erl_syntax:atom(moduledoc), [erl_syntax:atom(false)]),
+        erl_syntax:attribute(erl_syntax:atom(export), [erl_syntax:list([
+            erl_syntax:arity_qualifier(erl_syntax:atom(Name), erl_syntax:integer(1)) || {_, Name, _} <- Requests
+        ])])
+        | [request_function(ModuleName, Request) || Request <- Requests]
+    ]).
 
 
--spec add_requests([Request], Codegen) -> Codegen when
-    Request :: sqlc_definitions:request(),
-    Codegen :: #codegen{}.
-add_requests([], Codegen) ->
-    Codegen;
-add_requests([Request | Requests], Codegen) ->
-    add_requests(Requests, add_request(Request, Codegen)).
-
-
--spec add_request(Request, Codegen) -> Codegen when
-    Request :: sqlc_definitions:request(),
-    Codegen :: #codegen{}.
-add_request({RequestType, RequestName, #{parameters := RequestParameters, statement := RequestStatement}}, #codegen{module = ModuleName} = Codegen) ->
-    Parameters = [begin
-        {ParameterName, #{
-            key => erl_syntax:tuple([erl_syntax:atom(ModuleName), erl_syntax:atom(RequestName), erl_syntax:atom(ParameterName)]),
-            type => erl_syntax:binary([erl_syntax:binary_field(erl_syntax:string(characters_to_list(ParameterType)))]),
-            variable => erl_syntax:variable(pascal_case(atom_to_list(ParameterName)))
-        }}
-    end || {ParameterName, ParameterType} <- RequestParameters],
-    ParametersExpr = gen_request_parameters_expr(Parameters),
-    StatementExpr = gen_request_statement_expr(Parameters, RequestStatement),
-    Clause = ?Q([
-        "(_@ParametersExpr) ->",
-        "   #{name => {'@ModuleName@', '@RequestName@'}, type => '@RequestType@', statement => _@StatementExpr}"
+-spec to_erl(t()) -> unicode:unicode_binary().
+to_erl(Module) ->
+    Text = erl_prettypr:format(Module, [
+        {paper, 120},
+        {ribbon, 80}
     ]),
-    add_exported_function(RequestName, lists:flatten([Clause]), Codegen).
+    case unicode:characters_to_binary([Text, $\n]) of
+        Binary when is_binary(Binary) -> Binary
+    end.
 
 
--spec gen_request_parameters_expr(Parameters) -> erl_syntax:syntaxTree() when
-    Parameters :: [{atom(), parameter_info()}].
--type parameter_info() :: #{
-    type := erl_syntax:syntaxTree(),
-    key := erl_syntax:syntaxTree(),
-    variable := erl_syntax:syntaxTree()
-    % cast := erl_syntax:syntaxTree()
-}.
-gen_request_parameters_expr(Parameters) ->
-    erl_syntax:map_expr([begin
-        Key = erl_syntax:atom(ParameterName),
-        erl_syntax:map_field_exact(Key, ParameterVariable)
-    end || {ParameterName, #{variable := ParameterVariable}} <- Parameters]).
-
-
-gen_request_statement_expr(ParametersList, RequestStatement) ->
-    Parameters = maps:from_list(ParametersList),
-    erl_syntax:list([case Node of
+request_function(ModuleName, {RequestType, RequestName, #{parameters := RequestParameters, statement := RequestStatement}}) ->
+    Variables = #{Name => erl_syntax:variable(pascal_case(atom_to_list(Name))) || {Name, _Type} <- RequestParameters},
+    Types = #{Name => erl_syntax:binary([erl_syntax:binary_field(erl_syntax:string(characters_to_list(Type)))]) || {Name, Type} <- RequestParameters},
+    ParametersExpr = erl_syntax:map_expr([
+        erl_syntax:map_field_exact(erl_syntax:atom(Name), maps:get(Name, Variables)) || {Name, _Type} <- RequestParameters
+    ]),
+    StatementExpr = erl_syntax:list([case Node of
         Fragment when is_binary(Fragment) ->
             erl_syntax:binary([erl_syntax:binary_field(erl_syntax:string(characters_to_list(Fragment)), [erl_syntax:atom(utf8)])]);
-        {parameter, ParameterName} ->
-            #{ParameterName := #{
-                key := ParameterKey,
-                variable := ParameterVariable,
-                type := ParameterType
-            }} = Parameters,
-            ?Q("{parameter, #{key => _@ParameterKey, value => _@ParameterVariable, type => _@ParameterType}}")
-    end || Node <- RequestStatement]).
+        {parameter, Name} ->
+            Key = erl_syntax:abstract({ModuleName, RequestName, Name}),
+            Value = maps:get(Name, Variables),
+            Type = maps:get(Name, Types),
+            ?Q("{parameter, #{key => _@Key, value => _@Value, type => _@Type}}")
+    end || Node <- RequestStatement]),
+    Clause = ?Q("(_@ParametersExpr) -> #{name => {'@ModuleName@', '@RequestName@'}, type => '@RequestType@', statement => _@StatementExpr}"),
+    erl_syntax:function(erl_syntax:atom(RequestName), [Clause]).
 
 
 %% `user_id` becomes `UserId`. Only an underscore followed by a letter is
@@ -120,48 +87,6 @@ pascal_case_rest([C | Rest]) ->
     [C | pascal_case_rest(Rest)];
 pascal_case_rest([]) ->
     [].
-
-
--spec add_exported_function(Name, Clauses, Codegen) -> Codegen when
-    Name :: atom(),
-    Clauses :: nonempty_list(erl_syntax:syntaxTree()),
-    Codegen :: #codegen{}.
-add_exported_function(Name, [FirstClause | _] = Clauses, #codegen{exports = Exports, functions = Functions} = Codegen) when is_atom(Name) ->
-    Arity = length(erl_syntax:clause_patterns(FirstClause)),
-    Codegen#codegen{
-        exports = [{Name, Arity} | Exports],
-        functions = [{Name, Clauses} | Functions]
-    }.
-
-
--spec to_ast(t()) -> erl_syntax:syntaxTree().
-to_ast(Codegen) ->
-    erl_syntax:form_list(to_forms(Codegen)).
-
-
--spec to_erl(t()) -> unicode:unicode_binary().
-to_erl(Codegen) ->
-    Text = erl_prettypr:format(to_ast(Codegen), [
-        {paper, 120},
-        {ribbon, 80}
-    ]),
-    case unicode:characters_to_binary([Text, $\n]) of
-        Binary when is_binary(Binary) -> Binary
-    end.
-
-
--spec to_forms(t()) -> [erl_syntax:syntaxTree()].
-to_forms(#codegen{module = ModuleName, exports = Exports, functions = Functions}) ->
-    ModuleAttribute = erl_syntax:attribute(erl_syntax:atom(module), [erl_syntax:atom(ModuleName)]),
-    ModuledocAttribute = erl_syntax:attribute(erl_syntax:atom(moduledoc), [erl_syntax:atom(false)]),
-    ExportAttribute = erl_syntax:attribute(erl_syntax:atom(export), [erl_syntax:list([
-        erl_syntax:arity_qualifier(erl_syntax:atom(Name), erl_syntax:integer(Arity))
-        || {Name, Arity} <- lists:reverse(Exports)
-    ])]),
-    [ModuleAttribute, ModuledocAttribute, ExportAttribute | [
-        erl_syntax:function(erl_syntax:atom(Name), Clauses)
-        || {Name, Clauses} <- lists:reverse(Functions)
-    ]].
 
 
 -spec characters_to_list(unicode:chardata()) -> string().
@@ -194,7 +119,7 @@ generated_module_test() ->
         "query similar_names(:a_b int, :a__b int, :x int, :x_ int) as\n"
         "    select :a_b, :a__b, :x, :x_;\n"
     ),
-    {ok, _} = merl:compile_and_load(to_ast(Codegen)),
+    {ok, _} = merl:compile_and_load(Codegen),
     UserId = {parameter, #{key => {M, by_id, user_id}, value => 42, type => ~"uuid"}},
     ?assertEqual(#{
         name => {M, by_id},
@@ -219,7 +144,7 @@ generated_module_test() ->
     ?assertError(function_clause, M:by_id(#{})).
 
 empty_module_test() ->
-    ?assertMatch({ok, _}, merl:compile_and_load(to_ast(new(sqlc_module_tests_empty)))).
+    ?assertMatch({ok, _}, merl:compile_and_load(new(sqlc_module_tests_empty, []))).
 
 to_erl_test() ->
     M = sqlc_module_tests_to_erl,
