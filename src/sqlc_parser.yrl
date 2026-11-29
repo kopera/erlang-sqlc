@@ -1,12 +1,9 @@
-Header "%% @private".
-
 Nonterminals
     definitions
     definition
     request
     request_params
     request_param
-    request_result
     request_statement
     identifier_chain
     type.
@@ -17,7 +14,6 @@ Terminals
     ',' ';' '.'
     query
     mutation
-    returns
     as
     identifier
     parameter
@@ -38,17 +34,10 @@ definition -> request                   : '$1'.
 
 % Request ----------------------------------------------------------------------
 
-request -> query identifier '(' request_params ')' returns request_result as request_statement ';' :
+request -> query identifier '(' request_params ')' as request_statement ';' :
     {query, as_atom('$2'), #{
         parameters => '$4',
-        returns => '$7',
-        statement => '$9'
-    }}.
-request -> mutation identifier '(' request_params ')' returns request_result as request_statement ';' :
-    {mutation, as_atom('$2'), #{
-        parameters => '$4',
-        returns => '$7',
-        statement => '$9'
+        statement => '$7'
     }}.
 request -> mutation identifier '(' request_params ')' as request_statement ';' :
     {mutation, as_atom('$2'), #{
@@ -63,11 +52,6 @@ request_params -> request_param                     : ['$1'].
 request_params -> '$empty'                          : [].
 
 request_param -> parameter type                     : {as_atom('$1'), '$2'}.
-
-% Request Result ---------------------------------------------------------------
-
-request_result -> type                              : '$1'.
-
 
 % Request Statement ------------------------------------------------------------
 

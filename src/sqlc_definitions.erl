@@ -1,5 +1,6 @@
-%% @private
 -module(sqlc_definitions).
+-moduledoc false.
+
 -export([
     from_string/1
 ]).
@@ -12,11 +13,9 @@
 -type request() :: {query | mutation, request_name(), request_info()}.
 -type request_name() :: atom().
 -type request_info() :: #{
-    return => return_type(),
     parameters := [{atom(), parameter_type()}],
     statement := [unicode:unicode_binary() | {parameter, atom()}]
 }.
--type return_type() :: unicode:unicode_binary().
 -type parameter_type() :: unicode:unicode_binary().
 
 
@@ -54,53 +53,68 @@ from_string(Input) ->
 -ifdef(TEST).
 -include_lib("eunit/include/eunit.hrl").
 
-test_data() ->
-    <<"
-        query by_id(:id uuid) returns user as
-            select user_id as id, name, avatar_url, created_at
-                from example.user
-                where user_id = :id;
+empty_test() ->
+    ?assertEqual({ok, []}, from_string("")),
+    ?assertEqual({ok, []}, from_string("\n  -- nothing to see here\n\n")).
 
-        query list(:filter jsonb) returns user[] as
-            select user_id as id, name, avatar_url, created_at
-                from example.user
-                where (:filter['name'] is null or name = :filter['name'])
-                    and (:filter['avatar_url'] is null or avatar_url = :filter['avatar_url'])
-                    and (:filter['created_at.after'] is null or created_at >= :filter['created_at.after'])
-                    and (:filter['created_at.before'] is null or created_at >= :filter['created_at.before']);
+definitions_test() ->
+    ?assertEqual({ok, [
+        {query, by_id, #{
+            parameters => [{id, ~"uuid"}],
+            statement => [~"select name\nfrom example.user\nwhere user_id = ", {parameter, id}]
+        }},
+        {query, current_time, #{parameters => [], statement => [~"select now()"]}},
+        % `returning` inside the statement is plain SQL.
+        {mutation, create, #{
+            parameters => [{name, ~"text"}],
+            statement => [~"insert into example.user (name) values (", {parameter, name}, ~") returning *"]
+        }}
+    ]}, from_string(
+        "query by_id(:id uuid) as\n"
+        "    select name\n"
+        "    from example.user\n"
+        "    where user_id = :id;\n"
+        "\n"
+        "query current_time() as\n"
+        "    select now();\n"
+        "\n"
+        "mutation create(:name text) as\n"
+        "    insert into example.user (name) values (:name) returning *;\n"
+    )).
 
-        mutation create(:name text, :avatar_url text, :account_type text, :account_id text) returns user as
-            with account as (
-                insert into example.user_account (type, user_account_id, user_id)
-                values (:account_type, :account_id, gen_random_uuid())
-                on conflict do nothing
-                returning user_id
-            )
-            insert into example.user (user_id, name, avatar_url)
-                select user_id, :name, :avatar_url from account
-                returning user_id as id, name, avatar_url, created_at;
+parameter_types_test() ->
+    ?assertMatch({ok, [{query, x, #{parameters := [
+        {a, ~"int8"},
+        {b, ~"uuid[]"},
+        {c, ~"example.kind"},
+        {d, ~"example.kind[]"}
+    ]}}]}, from_string("query x(:a int8, :b uuid[], :c example.kind, :d example.kind[]) as\n    select :a, :b, :c, :d;")).
 
-        mutation update(:id uuid, :updates jsonb) returns user as
-            update example.user
-                set name = coalesce(:updates['name'], user.name)
-                    , avatar_url = coalesce(:updates['avatar_url'], user.avatar_url)
-                where user_id = :id
-                returning user_id as id, name, avatar_url, created_at;
+input_test() ->
+    Expected = {ok, [{query, greet, #{parameters => [], statement => [~"select 'héllo wörld'"]}}]},
+    ?assertEqual(Expected, from_string(~"query greet() as\n    select 'héllo wörld';")),
+    ?assertEqual(Expected, from_string(["query greet() as\n", ~"    select 'héllo wörld';"])),
+    ?assertError(badarg, from_string(<<"query greet() as\n    select '", 255, "';">>)).
 
-        mutation delete(:id uuid) as
-            delete from example.user
-                where user_id = :id;
-    ">>.
+error_message_test() ->
+    ?assertEqual(
+        {error, #{type => syntax, message => "syntax error before: \"returns\"", line => 1, column => 23}},
+        from_string("query by_id(:id uuid) returns user as\n    select * from example.user where user_id = :id;")
+    ),
+    ?assertEqual(
+        {error, #{type => syntax, message => "bad indentation in SQL statement", line => 3, column => 1}},
+        from_string("query x() as\n    select 1\n  from t;")
+    ).
 
-from_string_test_() ->
-    [
-        ?_assertMatch({ok, [
-            {query, by_id, #{}},
-            {query, list, #{}},
-            {mutation, create, #{}},
-            {mutation, update, #{}},
-            {mutation, delete, #{}}
-        ]}, from_string(test_data()))
-    ].
+syntax_error_test_() ->
+    [{Title, ?_assertMatch({error, #{type := syntax, line := Line, column := Column}}, from_string(Input))}
+        || {Title, Input, {Line, Column}} <- [
+        {"`returns` clause", "mutation create(:name text) returns user as\n    insert into t (name) values (:name);", {1, 29}},
+        {"unknown request kind", "select x() as\n    select 1;", {1, 1}},
+        {"missing request name", "query (:id uuid) as\n    select :id;", {1, 7}},
+        {"missing parameter type", "query x(:id) as\n    select :id;", {1, 12}},
+        {"missing comma between parameters", "query x(:a int :b int) as\n    select :a, :b;", {1, 16}},
+        {"missing `as`", "query x()\n    select 1;", {2, 12}}
+    ]].
 
 -endif.

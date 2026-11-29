@@ -38,14 +38,14 @@ string(ModuleName, Input) when is_atom(ModuleName) ->
 -ifdef(TEST).
 -include_lib("eunit/include/eunit.hrl").
 
-test_data() ->
-    <<"
-        query by_id(:id uuid) returns user as
+example_test() ->
+    {ok, Codegen} = string(sqlc_tests_example, ~"
+        query by_id(:id uuid) as
             select user_id as id, name, avatar_url, created_at
                 from example.user
                 where user_id = :id;
 
-        query list(:filter jsonb) returns user[] as
+        query list(:filter jsonb) as
             select user_id as id, name, avatar_url, created_at
                 from example.user
                 where (:filter['name'] is null or name = :filter['name'])
@@ -53,7 +53,7 @@ test_data() ->
                     and (:filter['created_at.after'] is null or created_at >= :filter['created_at.after'])
                     and (:filter['created_at.before'] is null or created_at >= :filter['created_at.before']);
 
-        mutation create(:name text, :avatar_url text, :account_type text, :account_id text) returns user as
+        mutation create(:name text, :avatar_url text, :account_type text, :account_id text) as
             with account as (
                 insert into example.user_account (type, user_account_id, user_id)
                 values (:account_type, :account_id, gen_random_uuid())
@@ -64,7 +64,7 @@ test_data() ->
                 select user_id, :name, :avatar_url from account
                 returning user_id as id, name, avatar_url, created_at;
 
-        mutation update(:id uuid, :updates jsonb) returns user as
+        mutation update(:id uuid, :updates jsonb) as
             update example.user
                 set name = coalesce(:updates['name'], user.name)
                     , avatar_url = coalesce(:updates['avatar_url'], user.avatar_url)
@@ -74,12 +74,26 @@ test_data() ->
         mutation delete(:id uuid) as
             delete from example.user
                 where user_id = :id;
-    ">>.
+    "),
+    ?assertMatch({ok, _}, merl:compile_and_load(sqlc_module:to_ast(Codegen))).
 
-string_test_() ->
-    [
-        ?_assertMatch({ok, _}, string(sqlc_example, test_data()))
-    ].
+error_test() ->
+    ?assertMatch(
+        {error, #{type := syntax, line := 3, column := 1}},
+        string(sqlc_tests_error, "query x() as\n    select 1\n  from t;")
+    ),
+    ?assertEqual(
+        {error, #{type => {missing_parameters, by_id, [id]}, message => "unknown parameters `[id]` used in request by_id"}},
+        string(sqlc_tests_error, "query by_id() as\n    select * from t where id = :id;")
+    ).
 
+file_test() ->
+    Source = ~"query by_id(:id uuid) as\n    select * from t where id = :id;\n",
+    Path = filename:join(os:getenv("TMPDIR", "/tmp"), "sqlc_tests_file.sql"),
+    ok = file:write_file(Path, Source),
+    ?assertEqual(string(sqlc_tests_file, Source), file(Path)),
+    ?assertEqual(string(sqlc_tests_file, Source), file(<<_/binary>> = unicode:characters_to_binary(Path))),
+    ok = file:delete(Path),
+    ?assertEqual({error, #{type => {io, enoent}, message => "no such file or directory"}}, file(Path)).
 
 -endif.

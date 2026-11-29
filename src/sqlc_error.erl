@@ -1,4 +1,6 @@
 -module(sqlc_error).
+-moduledoc false.
+
 -export([
     new/2
 ]).
@@ -21,7 +23,6 @@
     | {io, term()}.
 
 
-%% @private
 -spec new(type(), string()) -> t().
 new(Type, Message) ->
     #{

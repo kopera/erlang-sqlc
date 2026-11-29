@@ -16,6 +16,8 @@
 % @copyright 2012 Richard Carlsson <carlsson.richard@gmail.com>
 % ---------------------------------------------------------------------
 -module(sqlc_module).
+-moduledoc false.
+
 -export([
     new/1,
     add_requests/2,
@@ -39,7 +41,6 @@
 -type t() :: #codegen{}.
 
 
-%% @private
 -spec new(atom()) -> #codegen{}.
 new(ModuleName) when is_atom(ModuleName) ->
     #codegen{
@@ -47,7 +48,6 @@ new(ModuleName) when is_atom(ModuleName) ->
     }.
 
 
-%% @private
 -spec add_requests([Request], Codegen) -> Codegen when
     Request :: sqlc_definitions:request(),
     Codegen :: #codegen{}.
@@ -57,7 +57,6 @@ add_requests([Request | Requests], Codegen) ->
     add_requests(Requests, add_request(Request, Codegen)).
 
 
-%% @private
 -spec add_request(Request, Codegen) -> Codegen when
     Request :: sqlc_definitions:request(),
     Codegen :: #codegen{}.
@@ -78,7 +77,6 @@ add_request({RequestType, RequestName, #{parameters := RequestParameters, statem
     add_exported_function(RequestName, lists:flatten([Clause]), Codegen).
 
 
-%% @private
 -spec gen_request_parameters_expr(Parameters) -> erl_syntax:syntaxTree() when
     Parameters :: [{atom(), parameter_info()}].
 -type parameter_info() :: #{
@@ -94,10 +92,8 @@ gen_request_parameters_expr(Parameters) ->
     end || {ParameterName, #{variable := ParameterVariable}} <- Parameters]).
 
 
-%% @private
 gen_request_statement_expr(ParametersList, RequestStatement) ->
     Parameters = maps:from_list(ParametersList),
-    %% eqwalizer:ignore
     erl_syntax:list([case Node of
         Fragment when is_binary(Fragment) ->
             erl_syntax:binary([erl_syntax:binary_field(erl_syntax:string(characters_to_list(Fragment)))]);
@@ -111,45 +107,20 @@ gen_request_statement_expr(ParametersList, RequestStatement) ->
     end || Node <- RequestStatement]).
 
 
-%% @private
 -spec pascal_case(string()) -> string().
 pascal_case(String) ->
-    %% eqwalizer:ignore
     lists:flatten(lists:join("", [string:titlecase(Word) || Word <- string:split(String, "_", all)])).
 
 
-%% @private
 -spec add_exported_function(Name, Clauses, Codegen) -> Codegen when
     Name :: atom(),
     Clauses :: nonempty_list(erl_syntax:syntaxTree()),
     Codegen :: #codegen{}.
-add_exported_function(Name, Clauses, #codegen{} = Codegen) when is_atom(Name) ->
-    add_function(true, Name, Clauses, Codegen).
-
-
-%% @private
-% -spec add_local_function(Name, Clauses, Codegen) -> Codegen when
-%     Name :: atom(),
-%     Clauses :: nonempty_list(erl_syntax:syntaxTree()),
-%     Codegen :: #codegen{}.
-% add_local_function(Name, Clauses, #codegen{} = Codegen) when is_atom(Name) ->
-%     add_function(false, Name, Clauses, Codegen).
-
-
--spec add_function(Exported, Name, Clauses, Codegen) -> Codegen when
-    Exported :: boolean(),
-    Name :: atom(),
-    Clauses :: nonempty_list(erl_syntax:syntaxTree()),
-    Codegen :: #codegen{}.
-add_function(Exported, Name, [FirstClause | _] = Clauses, #codegen{} = Codegen) ->
+add_exported_function(Name, [FirstClause | _] = Clauses, #codegen{exports = Exports, functions = Functions} = Codegen) when is_atom(Name) ->
     Arity = length(erl_syntax:clause_patterns(FirstClause)),
-    NewExports = case Exported of
-        true -> [{Name, Arity} | Codegen#codegen.exports];
-        false -> Codegen#codegen.exports
-    end,
     Codegen#codegen{
-        exports = NewExports,
-        functions = [{Name, Clauses} | Codegen#codegen.functions]
+        exports = [{Name, Arity} | Exports],
+        functions = [{Name, Clauses} | Functions]
     }.
 
 
@@ -167,31 +138,19 @@ to_erl(Codegen) ->
 
 
 -spec to_forms(t()) -> [erl_syntax:syntaxTree()].
-to_forms(#codegen{module = ModuleName} = Codegen) ->
-    Exports = lists:reverse([begin
-        erl_syntax:arity_qualifier(erl_syntax:atom(ExportName), erl_syntax:integer(ExportArity))
-    end || {ExportName, ExportArity} <- Codegen#codegen.exports]),
-    Functions = lists:reverse([begin
-        erl_syntax:function(erl_syntax:atom(FunctionName), FunctionClauses)
-    end || {FunctionName, FunctionClauses} <- Codegen#codegen.functions]),
-    %% eqwalizer:ignore
-    merl:tree(lists:flatten(?Q([
-        "%% @private",
-        "-module('@ModuleName@').",
-        "-export(['@_Exports'/1]).",
-        "",
-        % "-type request() :: #{name := term(), type := request_type(), statement := request_statement()}.",
-        % "-type request_type() :: query | mutation.",
-        % "-type request_statement() :: [request_statement_fragment() | request_statement_parameter()].",
-        % "-type request_statement_fragment() :: unicode:unicode_binary().",
-        % "-type request_statement_parameter() :: {parameter, #{key := term(), value => term(), type => atom() | {array, atom()}}}.",
-        % "",
-        "'@_Functions'() -> [].",
-        ""
-    ]))).
+to_forms(#codegen{module = ModuleName, exports = Exports, functions = Functions}) ->
+    ModuleAttribute = erl_syntax:attribute(erl_syntax:atom(module), [erl_syntax:atom(ModuleName)]),
+    ModuledocAttribute = erl_syntax:attribute(erl_syntax:atom(moduledoc), [erl_syntax:atom(false)]),
+    ExportAttribute = erl_syntax:attribute(erl_syntax:atom(export), [erl_syntax:list([
+        erl_syntax:arity_qualifier(erl_syntax:atom(Name), erl_syntax:integer(Arity))
+        || {Name, Arity} <- lists:reverse(Exports)
+    ])]),
+    [ModuleAttribute, ModuledocAttribute, ExportAttribute | [
+        erl_syntax:function(erl_syntax:atom(Name), Clauses)
+        || {Name, Clauses} <- lists:reverse(Functions)
+    ]].
 
 
-%% @private
 -spec characters_to_list(unicode:chardata()) -> string().
 characters_to_list(Input) ->
     case unicode:characters_to_list(Input) of
@@ -202,3 +161,59 @@ characters_to_list(Input) ->
         String ->
             String
     end.
+
+
+-ifdef(TEST).
+-include_lib("eunit/include/eunit.hrl").
+
+generated_module_test() ->
+    M = sqlc_module_tests_generated,
+    {ok, Codegen} = sqlc:string(M,
+        "query by_id(:user_id uuid) as\n"
+        "    select * from example.user where user_id = :user_id or parent_id = :user_id;\n"
+        "\n"
+        "mutation rename(:id uuid, :new_name text) as\n"
+        "    update example.user set name = :new_name where user_id = :id;\n"
+        "\n"
+        "query current_time() as\n"
+        "    select now();\n"
+    ),
+    {ok, _} = merl:compile_and_load(to_ast(Codegen)),
+    UserId = {parameter, #{key => {M, by_id, user_id}, value => 42, type => ~"uuid"}},
+    ?assertEqual(#{
+        name => {M, by_id},
+        type => query,
+        statement => [~"select * from example.user where user_id = ", UserId, ~" or parent_id = ", UserId]
+    }, M:by_id(#{user_id => 42, ignored => true})),
+    ?assertEqual(#{
+        name => {M, rename},
+        type => mutation,
+        statement => [
+            ~"update example.user set name = ",
+            {parameter, #{key => {M, rename, new_name}, value => ~"Alice", type => ~"text"}},
+            ~" where user_id = ",
+            {parameter, #{key => {M, rename, id}, value => 1, type => ~"uuid"}}
+        ]
+    }, M:rename(#{id => 1, new_name => ~"Alice"})),
+    ?assertEqual(#{name => {M, current_time}, type => query, statement => [~"select now()"]}, M:current_time(#{})),
+    ?assertError(function_clause, M:by_id(#{})).
+
+empty_module_test() ->
+    ?assertMatch({ok, _}, merl:compile_and_load(to_ast(new(sqlc_module_tests_empty)))).
+
+to_erl_test() ->
+    M = sqlc_module_tests_to_erl,
+    {ok, Codegen} = sqlc:string(M, "query by_id(:user_id uuid) as\n    select * from example.user\n    where user_id = :user_id;"),
+    Text = [_ | _] = unicode:characters_to_list(to_erl(Codegen)),
+    ?assertMatch("-module(sqlc_module_tests_to_erl).\n\n-moduledoc(false).\n" ++ _, Text),
+    {ok, _} = merl:compile_and_load(merl:quote(Text)),
+    ?assertEqual(#{
+        name => {M, by_id},
+        type => query,
+        statement => [
+            ~"select * from example.user\nwhere user_id = ",
+            {parameter, #{key => {M, by_id, user_id}, value => 1, type => ~"uuid"}}
+        ]
+    }, M:by_id(#{user_id => 1})).
+
+-endif.
