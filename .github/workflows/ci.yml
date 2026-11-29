@@ -10,16 +10,21 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
 
+    env:
+      ELP_VERSION: "2026-11-20"
+
     strategy:
       fail-fast: false
       matrix:
         include:
           - otp: "29.1"
             rebar3: "3.27.1"
+            elp-otp: "29.1"
             os: ubuntu-latest
 
           - otp: "28.5"
             rebar3: "3.27.1"
+            elp-otp: "28.5"
             os: ubuntu-latest
 
     steps:
@@ -36,3 +41,15 @@ jobs:
 
       - name: Run unit tests
         run: rebar3 eunit
+
+      - name: Install ELP
+        env:
+          ELP_OTP_VERSION: ${{ matrix.elp-otp }}
+        run: |
+          curl --fail --silent --show-error --location \
+            "https://github.com/WhatsApp/erlang-language-platform/releases/download/$ELP_VERSION/elp-linux-x86_64-unknown-linux-gnu-otp-$ELP_OTP_VERSION.tar.gz" \
+            | tar --extract --gzip --directory "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Run eqwalizer
+        run: elp eqwalize-all --bail-on-error --format github --no-connect --color never

@@ -1,3 +1,5 @@
+Header "%% @generated".
+
 Nonterminals
     definitions
     request

@@ -89,6 +89,7 @@ definition. `statement` contains the SQL text and the parameters, in order. To
 run it, replace each parameter with a placeholder of the database, such as `$1`
 in PostgreSQL, and pass its value separately.
 """.
+% elp:ignore W0092 (unused_exported_type) - exported for the users of the library
 -type request() :: #{
     name := {module(), atom()},
     type := query | mutation,
@@ -102,6 +103,7 @@ A parameter of a `t:request/0`.
 definition and the name of the parameter. `type` is the type of the parameter
 in the definition, such as `<<"int8">>`.
 """.
+% elp:ignore W0092 (unused_exported_type) - exported for the users of the library
 -type parameter() :: #{
     key := {module(), atom(), atom()},
     value := term(),
@@ -140,7 +142,9 @@ definitions in `src/example.sql` give the module `example`.
 -spec file(file:filename_all()) -> {ok, generated_module()} | {error, error()}.
 file(Path) ->
     ModuleName = case filename:basename(Path, ".sql") of
+        % elp:ignore W0023 (atoms_exhaustion) - the module is named after the file
         Basename when is_binary(Basename) -> binary_to_atom(Basename);
+        % elp:ignore W0023 (atoms_exhaustion) - the module is named after the file
         Basename when is_list(Basename) -> list_to_atom(Basename)
     end,
     case file:read_file(Path) of

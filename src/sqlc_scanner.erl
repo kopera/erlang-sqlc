@@ -36,6 +36,7 @@
 -define(ends_with_identifier(Acc), (Acc =/= [] andalso ?is_sql_identifier_char(hd(Acc)))).
 %% Dollar quote tags follow the rules of identifiers, without `$`.
 -define(is_tag_start(C), (is_integer(C) andalso ((C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse C =:= $_))).
+% elp:ignore W0097 (manual_integer_range_check) - `is_integer/3` requires OTP 29
 -define(is_tag_cont(C), (?is_tag_start(C) orelse (is_integer(C) andalso C >= $0 andalso C =< $9))).
 
 

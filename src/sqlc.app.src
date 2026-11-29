@@ -5,8 +5,7 @@
         kernel,
         stdlib,
 
-        syntax_tools,
-        parsetools
+        syntax_tools
     ]},
     {env,[]},
     {modules, []},
