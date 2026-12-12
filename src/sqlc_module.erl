@@ -40,10 +40,11 @@ new(ModuleName, Requests) ->
         erl_syntax:attribute(erl_syntax:atom(export), [erl_syntax:list([
             erl_syntax:arity_qualifier(erl_syntax:atom(Name), erl_syntax:integer(1)) || {_, Name, _} <- Requests
         ])]),
-        ?Q("-export_type([request/0])."),
-        ?Q("-type request() :: #{"
+        ?Q("-export_type([request/0, request/1])."),
+        ?Q("-type request() :: request(query | mutation)."),
+        ?Q("-type request(Type) :: #{"
            "    name := {'@ModuleName@', atom()},"
-           "    type := query | mutation,"
+           "    type := Type,"
            "    statement := [unicode:unicode_binary() | {parameter, #{"
            "        key := {'@ModuleName@', atom(), atom()},"
            "        value := term(),"
@@ -65,12 +66,12 @@ to_erl(Module) ->
     end.
 
 
-request_spec({_, RequestName, #{parameters := RequestParameters}}) ->
+request_spec({RequestType, RequestName, #{parameters := RequestParameters}}) ->
     Term = erl_syntax:type_application(erl_syntax:atom(term), []),
     ParametersType = erl_syntax:revert(erl_syntax:map_type([
         erl_syntax:map_type_exact(erl_syntax:atom(Name), Term) || {Name, _Type} <- RequestParameters
     ])),
-    ?Q("-spec '@RequestName@'('@_ParametersType@') -> request().").
+    ?Q("-spec '@RequestName@'('@_ParametersType@') -> request('@RequestType@').").
 
 
 request_function(ModuleName, {RequestType, RequestName, #{parameters := RequestParameters, statement := RequestStatement}}) ->
@@ -186,15 +187,15 @@ spec_test() ->
     {ok, Codegen} = sqlc:string(M,
         "query by_id(:user_id uuid) as\n    select :user_id;\n\n"
         "query when(:end int, :x int) as\n    select :end, :x;\n\n"
-        "query greeting() as\n    select 1;"
+        "mutation greeting() as\n    select 1;"
     ),
     Text = [_ | _] = unicode:characters_to_list(to_erl(Codegen)),
-    ?assertNotEqual(nomatch, string:find(Text, "\n-export_type([request/0]).\n")),
+    ?assertNotEqual(nomatch, string:find(Text, "\n-export_type([request/0, request/1]).\n")),
     ?assertNotEqual(nomatch, string:find(Text, "{'sqlc_module_tests-spec', atom()}")),
     ?assertNotEqual(nomatch, string:find(Text, "{'sqlc_module_tests-spec', atom(), atom()}")),
-    ?assertNotEqual(nomatch, string:find(Text, "\n-spec by_id(#{user_id := term()}) -> request().\n")),
-    ?assertNotEqual(nomatch, string:find(Text, "\n-spec 'when'(#{'end' := term(), x := term()}) -> request().\n")),
-    ?assertNotEqual(nomatch, string:find(Text, "\n-spec greeting(#{}) -> request().\n")),
+    ?assertNotEqual(nomatch, string:find(Text, "\n-spec by_id(#{user_id := term()}) -> request(query).\n")),
+    ?assertNotEqual(nomatch, string:find(Text, "\n-spec 'when'(#{'end' := term(), x := term()}) -> request(query).\n")),
+    ?assertNotEqual(nomatch, string:find(Text, "\n-spec greeting(#{}) -> request(mutation).\n")),
     {ok, _} = merl:compile_and_load(merl:quote(Text)).
 
 -endif.
